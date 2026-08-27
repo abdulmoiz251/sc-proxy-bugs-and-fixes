@@ -53,4 +53,105 @@ contract SelectorClashingFixedTest is Test {
 
         assertEq(Implementation(address(proxy)).tierOf(caller), someTier);
     }
+
+    // --- Codeless Proxy Contract Tests ----------------------------------------
+
+    /// admin meaning to call the implementation's same-named upgradeTo 
+    /// (to set a subscription tier) instead hits the proxy's admin 
+    /// function. Previously that silently repointed the proxy
+    /// at a codeless address and broke it for every user, now it reverts.
+    function test_AdminCannotBrickProxyWithCodelessAddress() public {
+        vm.prank(admin);
+        vm.expectRevert(bytes("FixedProxy: implementation is not a contract"));
+        FixedProxy(payable(address(proxy))).upgradeTo(address(0xBEEF));
+
+        // Proxy still works for users afterwards.
+        vm.prank(user);
+        Implementation(address(proxy)).upgradeTo(address(0xCAFE));
+        assertEq(Implementation(address(proxy)).tierOf(user), address(0xCAFE));
+    }
+
+    function test_ConstructorRejectsCodelessImplementation() public {
+        vm.expectRevert(bytes("FixedProxy: implementation is not a contract"));
+        new FixedProxy(address(0));
+
+        vm.expectRevert(bytes("FixedProxy: implementation is not a contract"));
+        new FixedProxy(address(0xDEAD));
+    }
+
+    function test_Fuzz_UpgradeToRejectsAnyCodelessAddress(address notAContract) public {
+        vm.assume(notAContract.code.length == 0);
+
+        vm.prank(admin);
+        vm.expectRevert(bytes("FixedProxy: implementation is not a contract"));
+        FixedProxy(payable(address(proxy))).upgradeTo(notAContract);
+    }
+
+    // --- EIP-1967 events ----------------------------------------
+
+    event Upgraded(address indexed implementation);
+    event AdminChanged(address previousAdmin, address newAdmin);
+
+    function test_UpgradeEmitsUpgradedEvent() public {
+        Implementation newImpl = new Implementation();
+
+        vm.expectEmit(true, false, false, true, address(proxy));
+        emit Upgraded(address(newImpl));
+
+        vm.prank(admin);
+        FixedProxy(payable(address(proxy))).upgradeTo(address(newImpl));
+    }
+
+    function test_ConstructorEmitsInitialEvents() public {
+        Implementation newImpl = new Implementation();
+
+        vm.expectEmit(false, false, false, true);
+        emit Upgraded(address(newImpl));
+        vm.expectEmit(false, false, false, true);
+        emit AdminChanged(address(0), admin);
+
+        vm.prank(admin);
+        new FixedProxy(address(newImpl));
+    }
+
+    // --- admin handover ------------------------------------------
+
+    function test_ChangeAdminTransfersControl() public {
+        address newAdmin = address(0xD00D);
+
+        vm.expectEmit(false, false, false, true, address(proxy));
+        emit AdminChanged(admin, newAdmin);
+
+        vm.prank(admin);
+        FixedProxy(payable(address(proxy))).changeAdmin(newAdmin);
+
+        // New admin holds the reserved admin functions...
+        vm.prank(newAdmin);
+        assertEq(proxy.admin(), newAdmin);
+
+        // and the old admin is now just a regular user, so their
+        // upgradeTo call reaches the implementation's business logic.
+        vm.prank(admin);
+        Implementation(address(proxy)).upgradeTo(address(0xCAFE));
+        assertEq(Implementation(address(proxy)).tierOf(admin), address(0xCAFE));
+    }
+
+    function test_ChangeAdminRejectsZeroAddress() public {
+        vm.prank(admin);
+        vm.expectRevert(bytes("FixedProxy: new admin is the zero address"));
+        FixedProxy(payable(address(proxy))).changeAdmin(address(0));
+    }
+
+    /// changeAdmin is itself a reserved admin selector, so a non-admin
+    /// caller must be delegated rather than allowed to seize control.
+    function test_NonAdminCannotChangeAdmin() public {
+        vm.prank(user);
+        // Implementation has no changeAdmin(address), so the delegated call
+        // finds no matching function and reverts -- control is not taken.
+        (bool ok,) = address(proxy).call(abi.encodeWithSignature("changeAdmin(address)", user));
+        assertFalse(ok, "non-admin changeAdmin must not succeed");
+
+        vm.prank(admin);
+        assertEq(proxy.admin(), admin, "admin unchanged");
+    }
 }

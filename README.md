@@ -24,3 +24,6 @@ Run a single module's tests:
 ```shell
 forge test --match-path "test/01-storage-collision/*" -vv
 ```
+<br>
+
+![Foundry Tests](./images/foundry-tests.png)

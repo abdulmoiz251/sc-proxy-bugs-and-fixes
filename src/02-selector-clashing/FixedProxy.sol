@@ -13,6 +13,11 @@ contract FixedProxy {
     bytes32 private constant IMPLEMENTATION_SLOT = 0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc;
     bytes32 private constant ADMIN_SLOT = 0xb53127684a568b3173ae13b9f8a6016e243e63b6e8ee1178d6a717850b5d6103;
 
+    /// EIP-1967 mandates these events so off-chain indexers can track
+    /// upgrades and admin handover.
+    event Upgraded(address indexed implementation);
+    event AdminChanged(address previousAdmin, address newAdmin);
+
     constructor(address initialImplementation) {
         _setImplementation(initialImplementation);
         _setAdmin(msg.sender);
@@ -44,6 +49,12 @@ contract FixedProxy {
         _setImplementation(newImplementation);
     }
 
+    /// Lets admin set a new admin address
+    function changeAdmin(address newAdmin) external ifAdmin {
+        require(newAdmin != address(0), "FixedProxy: new admin is the zero address");
+        _setAdmin(newAdmin);
+    }
+
     function _admin() private view returns (address adm) {
         bytes32 slot = ADMIN_SLOT;
         assembly {
@@ -58,18 +69,25 @@ contract FixedProxy {
         }
     }
 
+    /// Rejecting a codeless address is what stops a typo or an admin who
+    /// meant to call the implementation's same-named upgradeTo from
+    /// silently setting proxy to an address with no code
     function _setImplementation(address newImplementation) private {
+        require(newImplementation.code.length > 0, "FixedProxy: implementation is not a contract");
         bytes32 slot = IMPLEMENTATION_SLOT;
         assembly {
             sstore(slot, newImplementation)
         }
+        emit Upgraded(newImplementation);
     }
 
     function _setAdmin(address newAdmin) private {
+        address previousAdmin = _admin();
         bytes32 slot = ADMIN_SLOT;
         assembly {
             sstore(slot, newAdmin)
         }
+        emit AdminChanged(previousAdmin, newAdmin);
     }
 
     function _delegate(address impl) private {
